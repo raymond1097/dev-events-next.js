@@ -1,25 +1,15 @@
-import mongoose, { Schema, Document, Model } from 'mongoose';
+import { Schema, model, models, Document, Types } from 'mongoose';
 import Event from './event.model';
 
-/**
- * Interface for Booking document with Mongoose typing
- */
-interface IBooking extends Document {
-  eventId: mongoose.Types.ObjectId;
+// TypeScript interface for Booking document
+export interface IBooking extends Document {
+  eventId: Types.ObjectId;
   email: string;
   createdAt: Date;
   updatedAt: Date;
 }
 
-/**
- * Validate email format using standard regex pattern
- */
-const validateEmail = (email: string): boolean => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email);
-};
-
-const bookingSchema = new Schema<IBooking>(
+const BookingSchema = new Schema<IBooking>(
   {
     eventId: {
       type: Schema.Types.ObjectId,
@@ -32,36 +22,55 @@ const bookingSchema = new Schema<IBooking>(
       trim: true,
       lowercase: true,
       validate: {
-        validator: (email: string) => validateEmail(email),
-        message: 'Invalid email format',
+        validator: function (email: string) {
+          // RFC 5322 compliant email validation regex
+          const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+          return emailRegex.test(email);
+        },
+        message: 'Please provide a valid email address',
       },
     },
   },
   {
-    timestamps: true,
+    timestamps: true, // Auto-generate createdAt and updatedAt
   }
 );
 
-/**
- * Pre-save hook: Verify that the referenced eventId corresponds to an existing Event.
- * Throws an error if the event does not exist in the database.
- */
-bookingSchema.pre<IBooking>('save', async function () {
-  // Skip validation if eventId hasn't changed
-  if (!this.isModified('eventId')) {
-    return;
+// Pre-save hook to validate events exists before creating booking
+BookingSchema.pre('save', async function (next) {
+  const booking = this as IBooking;
+
+  // Only validate eventId if it's new or modified
+  if (booking.isModified('eventId') || booking.isNew) {
+    try {
+      const eventExists = await Event.findById(booking.eventId).select('_id');
+
+      if (!eventExists) {
+        const error = new Error(`Event with ID ${booking.eventId} does not exist`);
+        error.name = 'ValidationError';
+        return next(error);
+      }
+    } catch {
+      const validationError = new Error('Invalid events ID format or database error');
+      validationError.name = 'ValidationError';
+      return next(validationError);
+    }
   }
 
-  const eventExists = await Event.findById(this.eventId);
-  if (!eventExists) {
-    throw new Error(`Event with ID ${this.eventId} does not exist`);
-  }
+  next();
 });
 
-// Create index on eventId for faster queries when filtering bookings by event
-bookingSchema.index({ eventId: 1 });
+// Create index on eventId for faster queries
+BookingSchema.index({ eventId: 1 });
 
-const Booking: Model<IBooking> = mongoose.models.Booking || mongoose.model<IBooking>('Booking', bookingSchema);
+// Create compound index for common queries (events bookings by date)
+BookingSchema.index({ eventId: 1, createdAt: -1 });
+
+// Create index on email for user booking lookups
+BookingSchema.index({ email: 1 });
+
+// Enforce one booking per events per email
+BookingSchema.index({ eventId: 1, email: 1 }, { unique: true, name: 'uniq_event_email' });
+const Booking = models.Booking || model<IBooking>('Booking', BookingSchema);
 
 export default Booking;
-export type { IBooking };
